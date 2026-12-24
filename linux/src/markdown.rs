@@ -1,9 +1,10 @@
 //! Notes are Markdown, shown formatted as they are typed: the line with the caret shows its marks,
 //! the other lines (all of them once focus leaves) hide them. Headings, lists, checklists, quotes,
-//! fenced and inline code, rules, bold, italic, strikethrough, links. Ctrl B and Ctrl I wrap the
+//! fenced and inline code, rules, bold, italic, strikethrough, links, pictures. Ctrl B and Ctrl I wrap the
 //! selection.
 
 mod code;
+pub mod images;
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -112,6 +113,12 @@ fn inline(line: &[char], from: usize, spans: &mut Vec<Span>) {
             '*' | '_' if line.get(i + 1).is_some_and(|c| *c != ' ') && !(c == '_' && word_before) => {
                 find(i + 1, &[c]).filter(|j| *j > i + 1).map(|j| wrap(spans, i, j, 1, "italic"))
             }
+            '!' => images::Link::at(line, i).map(|image| {
+                spans.push((image.start, image.start + 2, "hide"));
+                spans.push((image.start + 2, image.text_end, "dim"));
+                spans.push((image.text_end, image.end, "hide"));
+                image.end
+            }),
             '[' => find(i + 1, &[']', '(']).and_then(|j| {
                 find(j + 2, &[')']).map(|k| {
                     spans.push((i, i + 1, "hide"));
@@ -156,7 +163,7 @@ fn url_at(line: &str, column: usize) -> Option<String> {
     (matches!(uri.scheme().as_str(), "https" | "http") && !uri.host()?.is_empty()).then_some(url)
 }
 
-fn restyle(view: &gtk::TextView, focused: bool, copy: &gtk::Button) {
+fn restyle(view: &images::NotesView, focused: bool, copy: &gtk::Button, images: Option<&Rc<images::Images>>) {
     let buffer = view.buffer();
     let (start, end) = buffer.bounds();
     buffer.remove_all_tags(&start, &end);
@@ -166,6 +173,7 @@ fn restyle(view: &gtk::TextView, focused: bool, copy: &gtk::Button) {
     let mut has_code = false;
     let mut active = false;
     let mut in_fence = false;
+    let mut pictures = Vec::new();
     for (number, line) in buffer.text(&start, &end, true).split('\n').enumerate() {
         let chars: Vec<char> = line.chars().collect();
         if !in_fence
@@ -194,6 +202,8 @@ fn restyle(view: &gtk::TextView, focused: bool, copy: &gtk::Button) {
             } else {
                 code::highlight(&chars, &language, &mut spans);
             }
+        } else {
+            pictures.extend(images::keys(&chars).into_iter().map(|key| (number as i32, key)));
         }
         for (from, to, tag) in spans {
             if from >= to || (tag == "hide" && caret == Some(number as i32)) {
@@ -207,6 +217,9 @@ fn restyle(view: &gtk::TextView, focused: bool, copy: &gtk::Button) {
                 buffer.apply_tag_by_name(tag, &from, &to);
             }
         }
+    }
+    if let Some(images) = images {
+        images.show(&pictures);
     }
     copy.set_visible(has_code);
     copy.set_sensitive(active);
@@ -237,8 +250,16 @@ fn toggle_mark(buffer: &gtk::TextBuffer, mark: &str) {
     buffer.end_user_action();
 }
 
-/// Makes a text view a Markdown editor.
-pub fn attach(view: &gtk::TextView) -> gtk::Button {
+/// What a Markdown editor gives the form it is in.
+pub struct Editor {
+    /// Copies the code block at the caret.
+    pub copy: gtk::Button,
+    /// Formats the text again: for pictures whose files came or went.
+    pub refresh: Rc<dyn Fn()>,
+}
+
+/// Makes a text view a Markdown editor, with the pictures of `source` if there is one.
+pub fn attach(view: &images::NotesView, source: Option<images::Source>) -> Editor {
     let button = gtk::Button::with_label("Copy code");
     button.add_css_class("ob-pill");
     button.set_focus_on_click(false);
@@ -246,7 +267,7 @@ pub fn attach(view: &gtk::TextView) -> gtk::Button {
     let weak = view.downgrade();
     button.connect_clicked(move |_| {
         if let Some(view) = weak.upgrade() {
-            copy_block(&view);
+            copy_block(view.upcast_ref());
         }
     });
     let buffer = view.buffer();
@@ -281,9 +302,10 @@ pub fn attach(view: &gtk::TextView) -> gtk::Button {
 
     let weak = view.downgrade();
     let copy = button.clone();
+    let images = source.map(|source| images::Images::attach(view, source));
     let refresh = Rc::new(move || {
         if let Some(view) = weak.upgrade() {
-            restyle(&view, view.has_focus(), &copy);
+            restyle(&view, view.has_focus(), &copy, images.as_ref());
         }
     });
     let update = refresh.clone();
@@ -385,7 +407,7 @@ pub fn attach(view: &gtk::TextView) -> gtk::Button {
     view.add_controller(click);
     view.set_tooltip_text(Some("Ctrl+click a link to open it"));
     refresh();
-    button
+    Editor { copy: button, refresh }
 }
 
 #[cfg(test)]
@@ -445,6 +467,12 @@ mod tests {
         }
         let mut fence = true;
         assert_eq!(line_spans(&"- [ ] code".chars().collect::<Vec<_>>(), &mut fence), vec![(0, 10, "block")]);
+    }
+
+    #[test]
+    fn a_picture_shows_its_text_only() {
+        assert_eq!(spans("a ![plan](attachments/b.png)"), vec![(2, 4, "hide"), (4, 8, "dim"), (8, 28, "hide")]);
+        assert_eq!(spans("wow! [a](b)"), spans("wow. [a](b)"));
     }
 
     #[test]

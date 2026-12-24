@@ -132,8 +132,8 @@ pub fn new_task(app: &A, lane: Option<String>) {
     let title = gtk::Entry::new();
     title.set_placeholder_text(Some("Title"));
     body.append(&title);
-    let notes = gtk::TextView::new();
-    let copy_code = crate::markdown::attach(&notes);
+    let notes = crate::markdown::images::NotesView::new();
+    let copy_code = crate::markdown::attach(&notes, None).copy;
     copy_code.set_halign(gtk::Align::End);
     body.append(&copy_code);
     notes.set_wrap_mode(gtk::WrapMode::WordChar);

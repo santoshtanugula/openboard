@@ -1,12 +1,14 @@
 //! The selected work item beside the page: Details and History.
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use gtk::prelude::*;
 use gtk::{gdk, gio};
 use gtk4 as gtk;
 use openboard_core::{AgentSession, Attachment, Lane, Module, OutsideLink, TaskItem, TaskLabel};
 
+use crate::markdown::images::{NotesView, Source};
 use crate::ui::{self, Glyph, Rgb};
 use crate::{A, dialogs};
 
@@ -33,7 +35,9 @@ struct AttachmentRow {
 pub struct Key {
     what: What,
     title: gtk::Entry,
-    notes: gtk::TextView,
+    notes: NotesView,
+    /// Formats the notes again: their pictures are attachments, which come and go.
+    format_notes: Rc<dyn Fn()>,
     /// Who holds the item, redrawn in place: a claim mustn't rebuild the panel under unsaved notes.
     agent: (String, AgentSession),
     agent_slot: gtk::Box,
@@ -112,6 +116,35 @@ fn attach_files(app: &A, task_id: &str, files: &[gio::File]) {
     }
     if !errors.is_empty() {
         app.error(&errors.join("\n"));
+    }
+}
+
+/// The pictures in an item's notes: its own attachments.
+fn note_images(app: &A, task_id: &str, view: &NotesView) -> Source {
+    let (finding, adding, saving) = (app.clone(), app.clone(), app.clone());
+    let (opening, failing) = (app.clone(), app.clone());
+    let (find_in, add_to, save_to) = (task_id.to_string(), task_id.to_string(), task_id.to_string());
+    let view = view.downgrade();
+    Source {
+        find: Box::new(move |key| {
+            let rows = load_attachments(&finding, &find_in).ok()?;
+            let row = rows.into_iter().find(|row| row.attachment.storage_key == key && row.exists)?;
+            row.path.ok().filter(|_| row.attachment.mime_type.starts_with("image/"))
+        }),
+        add: Box::new(move |path, name| {
+            let path = path.to_string_lossy().into_owned();
+            adding
+                .act(adding.store.add_attachment(add_to.clone(), path, name.map(str::to_string)))
+                .map(|attachment| attachment.storage_key)
+        }),
+        save: Box::new(move || {
+            if let Some(view) = view.upgrade() {
+                let text = notes_text(&view);
+                saving.edit_task(&save_to, |t| t.notes = text);
+            }
+        }),
+        open: Box::new(move |path| open_file(&opening, path, "The picture")),
+        error: Box::new(move |text| failing.error(text)),
     }
 }
 
@@ -364,7 +397,7 @@ fn setup_attachments_drop(app: &A, slot: &gtk::Box, task_id: &str) {
     slot.add_controller(drop);
 }
 
-fn notes_text(view: &gtk::TextView) -> String {
+fn notes_text(view: &NotesView) -> String {
     let buffer = view.buffer();
     // Hidden characters too: the Markdown marks are in invisible tags and belong to the text.
     buffer.text(&buffer.start_iter(), &buffer.end_iter(), true).to_string()
@@ -540,10 +573,14 @@ pub fn build(app: &A) {
             fill_agent(app, &slot, &task);
         }
         if let Some(slot) = attachments_changed {
-            if let Some(shown) = app.panel_key.borrow_mut().as_mut() {
+            let format_notes = app.panel_key.borrow_mut().as_mut().map(|shown| {
                 shown.attachments = attachments.clone();
-            }
+                shown.format_notes.clone()
+            });
             fill_attachments(app, &slot, &what.task.id, &attachments);
+            if let Some(format_notes) = format_notes {
+                format_notes();
+            }
         }
         return;
     }
@@ -627,9 +664,9 @@ pub fn build(app: &A) {
     title_field.add_controller(focus);
     body.append(&title_field);
 
-    let notes_view = gtk::TextView::new();
+    let notes_view = NotesView::new();
     notes_view.buffer().set_text(&notes);
-    let copy_code = crate::markdown::attach(&notes_view);
+    let editor = crate::markdown::attach(&notes_view, Some(note_images(app, &id, &notes_view)));
 
     if what.history {
         let list = ui::vbox(10);
@@ -811,7 +848,7 @@ pub fn build(app: &A) {
         let heading = ui::hbox(6);
         heading.append(&notes_title);
         heading.append(&ui::spacer());
-        heading.append(&copy_code);
+        heading.append(&editor.copy);
         body.append(&heading);
         notes_view.set_wrap_mode(gtk::WrapMode::WordChar);
         notes_view.add_css_class("ob-plain");
@@ -837,6 +874,7 @@ pub fn build(app: &A) {
         what,
         title: title_field,
         notes: notes_view,
+        format_notes: editor.refresh,
         agent,
         agent_slot,
         attachments,

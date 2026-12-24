@@ -174,9 +174,10 @@ Shortcuts use Ctrl where the Mac uses ⌘: Ctrl K search and commands, Ctrl N ne
 Ctrl Shift N new project, Ctrl 0 Home, Ctrl S sidebar, Ctrl ] and Ctrl [ move the selected item a
 lane, Ctrl Return marks it done, Alt 1 to 9 switch projects, Ctrl , Settings.
 
-Notes are Markdown, formatted as you type; the line with the caret shows its marks. A sideways
-swipe on the sidebar goes to the next project. Right-click a project or a pin to move it. The app
-icon is chosen in Settings.
+Notes are Markdown, formatted as you type; the line with the caret shows its marks. Paste or drop a
+picture into the notes and it shows below its line; click it to open the file. A sideways swipe on
+the sidebar goes to the next project. Right-click a project or a pin to move it. The app icon is
+chosen in Settings.
 
 ### Build from source
 
